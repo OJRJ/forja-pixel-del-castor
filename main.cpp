@@ -2606,7 +2606,7 @@ void Studio::showStart() {
     })->setObjectName("primary");
     option("Abrir el castor de ejemplo", [this] { load(1); });
     auto sample = QDir(QCoreApplication::applicationDirPath())
-                      .absoluteFilePath("../../../Samples/Castor-Rig.ps3d");
+                      .absoluteFilePath("Samples/Castor-Rig.ps3d");
     if (QFileInfo::exists(sample))
         option("Probar rig y caminata", [this, sample] {
             load(2, sample);
