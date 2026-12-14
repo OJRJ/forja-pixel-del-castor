@@ -1,0 +1,96 @@
+name: Build Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Tag of the existing draft release (for example v1.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    env:
+      RELEASE_TAG: ${{ inputs.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_name }}
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.11.1'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+
+      - name: Install Assimp
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install assimp:x64-windows --disable-metrics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          cmake -S . -B build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release --target PixelStudio
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package portable app and installer
+        shell: pwsh
+        run: |
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          $app = Join-Path $dist 'app'
+          New-Item -ItemType Directory -Force -Path $app | Out-Null
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'build/Release/PixelStudio.exe'
+          $windeployqt = Join-Path $env:QT_ROOT_DIR 'bin/windeployqt.exe'
+          & $windeployqt --release --compiler-runtime --dir $app $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item $exe (Join-Path $app 'PixelStudio.exe') -Force
+          Copy-Item (Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows/bin/*.dll') $app -Force
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'Samples') $app -Recurse -Force
+          Compress-Archive -Path (Join-Path $app '*') -DestinationPath (Join-Path $dist 'PixelStudio-v1.1.0-Windows-x64-portable.zip') -Force
+
+          $iss = Join-Path $env:RUNNER_TEMP 'PixelStudio.iss'
+          @'
+          [Setup]
+          AppId={{AE7169A7-0D14-4FEA-8D21-10ABF797EBB1}
+          AppName=Pixel Studio
+          AppVersion=1.1.0
+          DefaultDirName={autopf}\Pixel Studio
+          DefaultGroupName=Pixel Studio
+          OutputDir={#SourcePath}\dist
+          OutputBaseFilename=PixelStudio-v1.1.0-Windows-x64-Setup
+          ArchitecturesAllowed=x64
+          ArchitecturesInstallIn64BitMode=x64
+          Compression=lzma2
+          SolidCompression=yes
+          WizardStyle=modern
+
+          [Files]
+          Source: "{#SourcePath}\dist\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{autoprograms}\Pixel Studio"; Filename: "{app}\PixelStudio.exe"
+          Name: "{autodesktop}\Pixel Studio"; Filename: "{app}\PixelStudio.exe"
+
+          [Run]
+          Filename: "{app}\PixelStudio.exe"; Description: "Iniciar Pixel Studio"; Flags: postinstall nowait skipifsilent
+          '@ | Set-Content -Path $iss -Encoding ASCII
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          & $iscc "/DSourcePath=$env:GITHUB_WORKSPACE" $iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload assets to the draft release
+        shell: pwsh
+        run: |
+          gh release upload "$env:RELEASE_TAG" dist/PixelStudio-v1.1.0-Windows-x64-Setup.exe dist/PixelStudio-v1.1.0-Windows-x64-portable.zip --repo OJRJ/forja-pixel-del-castor --clobber
